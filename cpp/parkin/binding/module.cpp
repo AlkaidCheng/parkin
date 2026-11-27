@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -103,14 +104,14 @@ void run_map(const std::string& kernel_name, nb::sequence inputs, nb::handle out
   parkin::cpu::MapOptions options;
   options.thread_count = thread_count;
   options.block_size = block_size;
-  options.instruction_set = parkin::cpu::widest_instruction_set();
+  parkin::cpu::InstructionSet instruction_set = parkin::cpu::widest_instruction_set();
   if (instruction_set_name) {
-    const std::optional<parkin::cpu::InstructionSet> instruction_set =
+    const std::optional<parkin::cpu::InstructionSet> found =
         parkin::cpu::find_instruction_set(*instruction_set_name);
-    if (!instruction_set) {
+    if (!found) {
       throw std::invalid_argument("unsupported instruction set '" + *instruction_set_name + "'");
     }
-    options.instruction_set = *instruction_set;
+    instruction_set = *found;
   }
 
   const BufferView out_buffer(out, PyBUF_RECORDS);
@@ -127,11 +128,13 @@ void run_map(const std::string& kernel_name, nb::sequence inputs, nb::handle out
   }
   const Py_ssize_t element_count = out_view.shape[0];
 
+  const parkin::cpu::MapPlan plan =
+      parkin::cpu::make_map_plan(*kernel, *float_type, instruction_set);
   const std::size_t input_count = nb::len(inputs);
-  if (input_count != parkin::cpu::map_kernel_input_count(*kernel)) {
+  if (input_count != plan.input_count()) {
     throw std::invalid_argument("the kernel '" + kernel_name + "' reads " +
-                                std::to_string(parkin::cpu::map_kernel_input_count(*kernel)) +
-                                " columns, got " + std::to_string(input_count));
+                                std::to_string(plan.input_count()) + " columns, got " +
+                                std::to_string(input_count));
   }
   // A BufferView can be neither copied nor moved, so the vector holds owners.
   std::vector<std::unique_ptr<BufferView>> input_buffers;
@@ -152,7 +155,8 @@ void run_map(const std::string& kernel_name, nb::sequence inputs, nb::handle out
 
   {
     const nb::gil_scoped_release release;
-    parkin::cpu::run_map(*kernel, *float_type, columns, static_cast<std::byte*>(out_view.buf),
+    std::byte* const output = static_cast<std::byte*>(out_view.buf);
+    parkin::cpu::run_map(plan, columns, std::span(&output, 1),
                          static_cast<std::size_t>(element_count), options);
   }
 }

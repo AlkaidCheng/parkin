@@ -55,7 +55,12 @@ TEST_CASE("The pair-mass kernel is found by its name", "[map_kernels]") {
         std::optional(MapKernel::kPairMassPtEtaPhiM));
   CHECK(parkin::cpu::find_map_kernel("") == std::nullopt);
   CHECK(parkin::cpu::find_map_kernel("PAIR_MASS_PTETAPHIM") == std::nullopt);
-  CHECK(parkin::cpu::map_kernel_input_count(MapKernel::kPairMassPtEtaPhiM) == 8);
+  const parkin::cpu::MapPlan plan = parkin::cpu::make_map_plan(
+      MapKernel::kPairMassPtEtaPhiM, parkin::cpu::FloatType::kFloat32, InstructionSet::kScalar);
+  CHECK(plan.kernel.block != nullptr);
+  CHECK(plan.float_type == parkin::cpu::FloatType::kFloat32);
+  CHECK(plan.kernel.input_count == 8);
+  CHECK(plan.kernel.output_count == 1);
 }
 
 TEMPLATE_TEST_CASE("The scalar loop computes what the kernel computes", "[map_kernels]", float,

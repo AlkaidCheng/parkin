@@ -29,6 +29,7 @@ using parkin::cpu::kMapChunkSize;
 using parkin::cpu::ScalarLanes;
 using parkin::cpu::SimdLanes;
 using parkin::tests::column_of;
+using parkin::tests::SumAndDifference;
 
 /**
  * @brief A kernel whose result shows which element of each column it was given.
@@ -44,18 +45,6 @@ struct PositionalSum {
       const std::array<V, kInputCount>& values) const noexcept {
     using T = parkin::math::ScalarType<V>;
     return {values[0] + V(T(64)) * values[1] + V(T(4096)) * values[2]};
-  }
-};
-
-/** @brief A kernel with two outputs: a + b and a - b. */
-struct SumAndDifference {
-  static constexpr std::size_t kInputCount = 2;
-  static constexpr std::size_t kOutputCount = 2;
-
-  template <class V>
-  [[nodiscard]] std::array<V, kOutputCount> operator()(
-      const std::array<V, kInputCount>& values) const noexcept {
-    return {values[0] + values[1], values[0] - values[1]};
   }
 };
 
@@ -243,6 +232,19 @@ TEMPLATE_LIST_TEST_CASE("A kernel with several outputs writes each to its own ar
   }
   CHECK(sums == expected_sums);
   CHECK(differences == expected_differences);
+}
+
+TEMPLATE_LIST_TEST_CASE("The plan of a kernel holds its loop, element type and column counts",
+                        "[map_loop]", LanesTypes) {
+  using T = typename TestType::Scalar;
+  const parkin::cpu::MapPlan plan = parkin::cpu::map_plan_of<SumAndDifference, TestType>();
+
+  CHECK(plan.float_type == parkin::cpu::kFloatTypeOf<T>);
+  CHECK(plan.kernel.block == &parkin::cpu::map_block<SumAndDifference, TestType>);
+  CHECK(plan.kernel.input_count == SumAndDifference::kInputCount);
+  CHECK(plan.kernel.output_count == SumAndDifference::kOutputCount);
+  CHECK(plan.input_count() == 2);
+  CHECK(plan.output_count() == 2);
 }
 
 }  // namespace
