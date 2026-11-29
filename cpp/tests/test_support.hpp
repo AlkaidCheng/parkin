@@ -102,10 +102,7 @@ template <class T>
 
 // --- Columns ----------------------------------------------------------------
 
-/** @brief The FloatType of the element type T, which is float or double. */
-template <class T>
-inline constexpr cpu::FloatType kFloatTypeOf =
-    sizeof(T) == sizeof(float) ? cpu::FloatType::kFloat32 : cpu::FloatType::kFloat64;
+using cpu::kFloatTypeOf;
 
 /** @brief A column that reads the adjacent elements of a vector. */
 template <class T>
@@ -180,7 +177,8 @@ template <class T>
 /** @brief The loop of the pair-mass kernel for an element type and an instruction set. */
 [[nodiscard]] inline cpu::MapBlockFunction pair_mass_block(cpu::FloatType float_type,
                                                            cpu::InstructionSet instruction_set) {
-  return cpu::map_block_function(cpu::MapKernel::kPairMassPtEtaPhiM, float_type, instruction_set);
+  return cpu::make_map_plan(cpu::MapKernel::kPairMassPtEtaPhiM, float_type, instruction_set)
+      .kernel.block;
 }
 
 /** @brief Apply a loop to the elements [begin, end) of columns and write the results to @p out. */
@@ -194,20 +192,37 @@ void run_block(cpu::MapBlockFunction block, std::span<const cpu::ColumnView> col
 /** @brief Run the pair-mass kernel over whole columns with the map executor. */
 template <class T>
 void run_pair_mass(std::span<const cpu::ColumnView> columns, std::vector<T>& masses,
-                   const cpu::MapOptions& options) {
-  cpu::run_map(cpu::MapKernel::kPairMassPtEtaPhiM, kFloatTypeOf<T>, columns,
-               reinterpret_cast<std::byte*>(masses.data()), masses.size(), options);
+                   cpu::InstructionSet instruction_set, const cpu::MapOptions& options) {
+  const cpu::MapPlan plan =
+      cpu::make_map_plan(cpu::MapKernel::kPairMassPtEtaPhiM, kFloatTypeOf<T>, instruction_set);
+  std::byte* const output = reinterpret_cast<std::byte*>(masses.data());
+  cpu::run_map(plan, columns, std::span(&output, 1), masses.size(), options);
 }
 
 /** @brief The pair mass of every pair, computed by the map executor. */
 template <class T>
 [[nodiscard]] std::vector<T> pair_masses_by_executor(const PairColumns<T>& pairs,
+                                                     cpu::InstructionSet instruction_set,
                                                      const cpu::MapOptions& options) {
   const std::array<cpu::ColumnView, 8> columns = kernel_columns(pairs);
   std::vector<T> masses(pairs.size());
-  run_pair_mass<T>(columns, masses, options);
+  run_pair_mass<T>(columns, masses, instruction_set, options);
   return masses;
 }
+
+// --- Kernels of exact arithmetic --------------------------------------------
+
+/** @brief A kernel with two outputs: a + b and a - b. */
+struct SumAndDifference {
+  static constexpr std::size_t kInputCount = 2;
+  static constexpr std::size_t kOutputCount = 2;
+
+  template <class V>
+  [[nodiscard]] std::array<V, kOutputCount> operator()(
+      const std::array<V, kInputCount>& values) const noexcept {
+    return {values[0] + values[1], values[0] - values[1]};
+  }
+};
 
 }  // namespace parkin::tests
 

@@ -20,6 +20,7 @@
 #include <xsimd/xsimd.hpp>
 
 #include "parkin/cpu/column_view.hpp"
+#include "parkin/cpu/map_plan.hpp"
 
 /**
  * @brief Marks a function into which every call it makes is inlined.
@@ -180,6 +181,32 @@ PARKIN_FLATTEN void map_block(const ColumnView* inputs, std::byte* const* output
       }
     }
   }
+}
+
+/**
+ * @brief The loop of a map kernel with the lanes of one instruction set, and
+ *        the kernel's numbers of input and output columns.
+ *
+ * @tparam Kernel A kernel, as map_block() takes it.
+ * @tparam Lanes ScalarLanes or SimdLanes for the element type.
+ */
+template <class Kernel, class Lanes>
+[[nodiscard]] constexpr MapLoop map_loop_of() noexcept {
+  return {&map_block<Kernel, Lanes>, Kernel::kInputCount, Kernel::kOutputCount};
+}
+
+/**
+ * @brief The plan that runs a map kernel with the lanes of one instruction set.
+ *
+ * The element type and the numbers of columns come from @p Kernel and
+ * @p Lanes, so the plan agrees with its loop.
+ *
+ * @tparam Kernel A kernel, as map_block() takes it.
+ * @tparam Lanes ScalarLanes or SimdLanes for float or double.
+ */
+template <class Kernel, class Lanes>
+[[nodiscard]] MapPlan map_plan_of() noexcept {
+  return {kFloatTypeOf<typename Lanes::Scalar>, map_loop_of<Kernel, Lanes>()};
 }
 
 }  // namespace parkin::cpu

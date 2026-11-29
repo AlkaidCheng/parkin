@@ -24,24 +24,30 @@ using Neon64Lanes = SimdLanes<T, xsimd::neon64>;
 
 /** @brief The loop of one kernel for an element type, with the lanes of one instruction set. */
 template <class Kernel, template <class> class LanesOf>
-[[nodiscard]] MapBlockFunction block_function(FloatType float_type) noexcept {
+[[nodiscard]] MapLoop loop_of(FloatType float_type) noexcept {
   switch (float_type) {
     case FloatType::kFloat32:
-      return &map_block<Kernel, LanesOf<float>>;
+      return map_loop_of<Kernel, LanesOf<float>>();
     case FloatType::kFloat64:
-      return &map_block<Kernel, LanesOf<double>>;
+      return map_loop_of<Kernel, LanesOf<double>>();
   }
-  return nullptr;
+  return {};
 }
 
-/** @brief The loop of any kernel for an element type, with the lanes of one instruction set. */
+/** @brief The plan of one kernel for an element type, with the lanes of one instruction set. */
+template <class Kernel, template <class> class LanesOf>
+[[nodiscard]] MapPlan plan_of(FloatType float_type) noexcept {
+  return {float_type, loop_of<Kernel, LanesOf>(float_type)};
+}
+
+/** @brief The plan of any kernel for an element type, with the lanes of one instruction set. */
 template <template <class> class LanesOf>
-[[nodiscard]] MapBlockFunction block_function(MapKernel kernel, FloatType float_type) noexcept {
+[[nodiscard]] MapPlan plan_of(MapKernel kernel, FloatType float_type) noexcept {
   switch (kernel) {
     case MapKernel::kPairMassPtEtaPhiM:
-      return block_function<kernels::PairMassPtEtaPhiM, LanesOf>(float_type);
+      return plan_of<kernels::PairMassPtEtaPhiM, LanesOf>(float_type);
   }
-  return nullptr;
+  return {};
 }
 
 }  // namespace
@@ -53,28 +59,19 @@ std::optional<MapKernel> find_map_kernel(std::string_view name) noexcept {
   return std::nullopt;
 }
 
-std::size_t map_kernel_input_count(MapKernel kernel) noexcept {
-  switch (kernel) {
-    case MapKernel::kPairMassPtEtaPhiM:
-      return kernels::PairMassPtEtaPhiM::kInputCount;
-  }
-  return 0;
-}
-
-MapBlockFunction map_block_function(MapKernel kernel, FloatType float_type,
-                                    InstructionSet instruction_set) {
+MapPlan make_map_plan(MapKernel kernel, FloatType float_type, InstructionSet instruction_set) {
   switch (instruction_set) {
     case InstructionSet::kScalar:
-      return block_function<ScalarLanes>(kernel, float_type);
+      return plan_of<ScalarLanes>(kernel, float_type);
     case InstructionSet::kSse2:
 #if XSIMD_WITH_SSE2
-      return block_function<Sse2Lanes>(kernel, float_type);
+      return plan_of<Sse2Lanes>(kernel, float_type);
 #else
       break;
 #endif
     case InstructionSet::kNeon64:
 #if XSIMD_WITH_NEON64
-      return block_function<Neon64Lanes>(kernel, float_type);
+      return plan_of<Neon64Lanes>(kernel, float_type);
 #else
       break;
 #endif
