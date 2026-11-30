@@ -224,9 +224,6 @@ struct PairMass {
   }
 };
 
-/** @brief Invariant mass of two particles given in (pT, eta, phi, mass). */
-using PairMassPtEtaPhiM = PairMass<PtEtaPhiM, PtEtaPhiM>;
-
 }  // namespace parkin::kernels
 
 #endif  // PARKIN_KERNELS_PAIR_MASS_HPP

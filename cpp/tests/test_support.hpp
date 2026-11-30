@@ -20,6 +20,7 @@
 #include "parkin/cpu/instruction_set.hpp"
 #include "parkin/cpu/map_executor.hpp"
 #include "parkin/cpu/map_kernels.hpp"
+#include "parkin/kernels/coordinates.hpp"
 #include "parkin/kernels/pair_mass.hpp"
 
 namespace parkin::tests {
@@ -159,10 +160,16 @@ template <class T>
 // arguments through these functions alone, so a change of that interface is
 // followed here.
 
+/** @brief The coordinate system that the test pairs are given in. */
+using PairSystem = kernels::PtEtaPhiM;
+
+/** @brief The enumerator of PairSystem. */
+inline constexpr cpu::CoordinateSystem kPairSystem = cpu::CoordinateSystem::kPtEtaPhiM;
+
 /** @brief The pair mass of two particles in (pT, eta, phi, mass), on scalars or batches. */
 template <class V>
 [[nodiscard]] V pair_mass(V pt1, V eta1, V phi1, V mass1, V pt2, V eta2, V phi2, V mass2) noexcept {
-  return kernels::PairMassPtEtaPhiM{}(
+  return kernels::PairMass<PairSystem, PairSystem>{}(
       std::array<V, 8>{pt1, eta1, phi1, mass1, pt2, eta2, phi2, mass2})[0];
 }
 
@@ -174,11 +181,25 @@ template <class T>
           column_of(pairs.phi2),  column_of(pairs.mass2)};
 }
 
+/**
+ * @brief The coordinate systems of the two particles of a test pair.
+ *
+ * Both particles are given in PairSystem.
+ */
+[[nodiscard]] constexpr std::array<cpu::CoordinateSystem, 2> pair_systems() noexcept {
+  return {kPairSystem, kPairSystem};
+}
+
+/** @brief The plan of the pair-mass kernel for pairs in PairSystem. */
+[[nodiscard]] inline cpu::MapPlan pair_mass_plan(cpu::FloatType float_type,
+                                                 cpu::InstructionSet instruction_set) {
+  return cpu::make_map_plan(cpu::MapKernel::kPairMass, pair_systems(), float_type, instruction_set);
+}
+
 /** @brief The loop of the pair-mass kernel for an element type and an instruction set. */
 [[nodiscard]] inline cpu::MapBlockFunction pair_mass_block(cpu::FloatType float_type,
                                                            cpu::InstructionSet instruction_set) {
-  return cpu::make_map_plan(cpu::MapKernel::kPairMassPtEtaPhiM, float_type, instruction_set)
-      .kernel.block;
+  return pair_mass_plan(float_type, instruction_set).kernel.block;
 }
 
 /** @brief Apply a loop to the elements [begin, end) of columns and write the results to @p out. */
@@ -193,8 +214,7 @@ void run_block(cpu::MapBlockFunction block, std::span<const cpu::ColumnView> col
 template <class T>
 void run_pair_mass(std::span<const cpu::ColumnView> columns, std::vector<T>& masses,
                    cpu::InstructionSet instruction_set, const cpu::MapOptions& options) {
-  const cpu::MapPlan plan =
-      cpu::make_map_plan(cpu::MapKernel::kPairMassPtEtaPhiM, kFloatTypeOf<T>, instruction_set);
+  const cpu::MapPlan plan = pair_mass_plan(kFloatTypeOf<T>, instruction_set);
   std::byte* const output = reinterpret_cast<std::byte*>(masses.data());
   cpu::run_map(plan, columns, std::span(&output, 1), masses.size(), options);
 }

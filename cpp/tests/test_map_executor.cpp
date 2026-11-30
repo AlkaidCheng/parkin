@@ -2,8 +2,11 @@
  * @file test_map_executor.cpp
  * @brief Tests of running the loops of a plan over whole columns, on several threads.
  */
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -23,6 +26,7 @@
 namespace {
 
 using parkin::cpu::ColumnView;
+using parkin::cpu::CoordinateSystem;
 using parkin::cpu::InstructionSet;
 using parkin::cpu::MapOptions;
 using parkin::tests::column_of;
@@ -247,6 +251,114 @@ TEST_CASE("The executor refuses stages that do not fit the plan", "[map_executor
   CHECK_THROWS_AS(run(wide_kernel), std::invalid_argument);
 }
 
+// --- Particles in different coordinate systems ----------------------------
+
+/**
+ * @brief Pairs of particles in two coordinate systems.
+ *
+ * The first particle of each pair is given in (pt, eta, phi, mass). The
+ * second is given in (px, py, pz, energy).
+ */
+template <class T>
+struct MixedPairs {
+  std::vector<T> pt;
+  std::vector<T> eta;
+  std::vector<T> phi;
+  std::vector<T> mass;
+  std::vector<T> px;
+  std::vector<T> py;
+  std::vector<T> pz;
+  std::vector<T> energy;
+
+  [[nodiscard]] std::size_t size() const noexcept { return pt.size(); }
+
+  [[nodiscard]] std::array<ColumnView, 8> columns() const noexcept {
+    return {column_of(pt), column_of(eta), column_of(phi), column_of(mass),
+            column_of(px), column_of(py),  column_of(pz),  column_of(energy)};
+  }
+};
+
+/**
+ * @brief The sample pairs as MixedPairs.
+ *
+ * The second particle of each pair is converted into (px, py, pz, energy).
+ */
+template <class T>
+[[nodiscard]] MixedPairs<T> mixed_pairs(std::size_t count) {
+  const PairColumns<T> pairs = sample_pairs<T>(count);
+  MixedPairs<T> mixed{pairs.pt1, pairs.eta1, pairs.phi1, pairs.mass1, {}, {}, {}, {}};
+  for (std::size_t index = 0; index < count; ++index) {
+    const auto pt = static_cast<double>(pairs.pt2[index]);
+    const auto eta = static_cast<double>(pairs.eta2[index]);
+    const auto phi = static_cast<double>(pairs.phi2[index]);
+    const auto mass = static_cast<double>(pairs.mass2[index]);
+    const double pz = pt * std::sinh(eta);
+    mixed.px.push_back(static_cast<T>(pt * std::cos(phi)));
+    mixed.py.push_back(static_cast<T>(pt * std::sin(phi)));
+    mixed.pz.push_back(static_cast<T>(pz));
+    mixed.energy.push_back(static_cast<T>(std::sqrt(mass * mass + pt * pt + pz * pz)));
+  }
+  return mixed;
+}
+
+/** @brief The coordinate systems of the two particles of a mixed pair. */
+[[nodiscard]] constexpr std::array<CoordinateSystem, 2> mixed_systems() noexcept {
+  return {CoordinateSystem::kPtEtaPhiM, CoordinateSystem::kPxPyPzE};
+}
+
+/** @brief The mass of every mixed pair, computed by the map executor. */
+template <class T>
+[[nodiscard]] std::vector<T> mixed_masses_by_executor(const MixedPairs<T>& pairs,
+                                                      InstructionSet instruction_set,
+                                                      const MapOptions& options) {
+  const parkin::cpu::MapPlan plan = parkin::cpu::make_map_plan(
+      parkin::cpu::MapKernel::kPairMass, mixed_systems(), kFloatTypeOf<T>, instruction_set);
+  const std::array<ColumnView, 8> columns = pairs.columns();
+  std::vector<T> masses(pairs.size());
+  std::byte* const output = reinterpret_cast<std::byte*>(masses.data());
+  parkin::cpu::run_map(plan, columns, std::span(&output, 1), masses.size(), options);
+  return masses;
+}
+
+/// The largest difference allowed between two squared masses of one pair.
+/// The first comes from the pair given in one coordinate system. The second
+/// comes from the same pair given in two systems. The bound is in units of
+/// eps (E1 + E2)^2.
+///
+/// Each squared mass lies within 16 of these units of the exact value for its
+/// own rounded components. The largest difference measured was 5.7. It was
+/// measured with Apple's and GNU's math libraries, on 64-bit Arm and on
+/// x86-64. The bound is twice that value, rounded up.
+constexpr double kMixedSquaredBound = 12;
+
+TEMPLATE_TEST_CASE("A pair in two systems has the mass of the same pair in one", "[map_executor]",
+                   float, double) {
+  const PairColumns<TestType> pairs = sample_pairs<TestType>(kPairCount);
+  const MixedPairs<TestType> mixed = mixed_pairs<TestType>(kPairCount);
+  const double epsilon = std::numeric_limits<TestType>::epsilon();
+
+  for (const InstructionSet instruction_set : parkin::cpu::supported_instruction_sets()) {
+    CAPTURE(parkin::cpu::instruction_set_name(instruction_set));
+    const MapOptions options{1, 4096};
+    const std::vector<TestType> in_one = pair_masses_by_executor(pairs, instruction_set, options);
+    const std::vector<TestType> in_two = mixed_masses_by_executor(mixed, instruction_set, options);
+    double largest = 0;
+    for (std::size_t index = 0; index < kPairCount; ++index) {
+      const auto pt1 = static_cast<double>(pairs.pt1[index]);
+      const auto eta1 = static_cast<double>(pairs.eta1[index]);
+      const auto mass1 = static_cast<double>(pairs.mass1[index]);
+      const double momentum1 = pt1 * std::cosh(eta1);
+      const double total_energy = std::sqrt(mass1 * mass1 + momentum1 * momentum1) +
+                                  static_cast<double>(mixed.energy[index]);
+      const auto one = static_cast<double>(in_one[index]);
+      const auto two = static_cast<double>(in_two[index]);
+      largest = std::max(largest, std::abs(one * std::abs(one) - two * std::abs(two)) /
+                                      (epsilon * total_energy * total_energy));
+    }
+    CHECK(largest <= kMixedSquaredBound);
+  }
+}
+
 TEST_CASE("The executor refuses what it cannot run", "[map_executor]") {
   const PairColumns<double> pairs = sample_pairs<double>(8);
   const std::array<ColumnView, 8> columns = kernel_columns(pairs);
@@ -267,8 +379,8 @@ TEST_CASE("The executor refuses what it cannot run", "[map_executor]") {
   const std::array<std::byte*, 2> two_outputs{output, output};
   CHECK_THROWS_AS(parkin::cpu::run_map(parkin::cpu::MapPlan{}, {}, {}, masses.size(), options),
                   std::invalid_argument);
-  const parkin::cpu::MapPlan plan = parkin::cpu::make_map_plan(
-      parkin::cpu::MapKernel::kPairMassPtEtaPhiM, parkin::cpu::FloatType::kFloat64, scalar);
+  const parkin::cpu::MapPlan plan =
+      parkin::tests::pair_mass_plan(parkin::cpu::FloatType::kFloat64, scalar);
   CHECK_THROWS_AS(parkin::cpu::run_map(plan, columns, two_outputs, masses.size(), options),
                   std::invalid_argument);
 }

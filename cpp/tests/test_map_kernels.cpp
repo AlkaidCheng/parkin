@@ -2,11 +2,16 @@
  * @file test_map_kernels.cpp
  * @brief Tests of the map kernels compiled into the library and of their loops.
  */
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_template_test_macros.hpp>
@@ -51,16 +56,88 @@ template <class T>
 }
 
 TEST_CASE("The pair-mass kernel is found by its name", "[map_kernels]") {
-  CHECK(parkin::cpu::find_map_kernel("pair_mass_ptetaphim") ==
-        std::optional(MapKernel::kPairMassPtEtaPhiM));
+  CHECK(parkin::cpu::find_map_kernel("pair_mass") == std::optional(MapKernel::kPairMass));
   CHECK(parkin::cpu::find_map_kernel("") == std::nullopt);
-  CHECK(parkin::cpu::find_map_kernel("PAIR_MASS_PTETAPHIM") == std::nullopt);
-  const parkin::cpu::MapPlan plan = parkin::cpu::make_map_plan(
-      MapKernel::kPairMassPtEtaPhiM, parkin::cpu::FloatType::kFloat32, InstructionSet::kScalar);
-  CHECK(plan.kernel.block != nullptr);
-  CHECK(plan.float_type == parkin::cpu::FloatType::kFloat32);
-  CHECK(plan.kernel.input_count == 8);
-  CHECK(plan.kernel.output_count == 1);
+  CHECK(parkin::cpu::find_map_kernel("PAIR_MASS") == std::nullopt);
+  CHECK(parkin::cpu::map_kernel_particle_count(MapKernel::kPairMass) == 2);
+}
+
+TEST_CASE("Each coordinate system is found by its name", "[map_kernels]") {
+  using parkin::cpu::CoordinateSystem;
+  // Each of the three parts of a four-momentum has two charts. A system takes
+  // one chart for each part. That gives eight systems.
+  const std::array<std::pair<CoordinateSystem, std::string_view>, 8> systems{{
+      {CoordinateSystem::kPxPyPzE, "px,py,pz,energy"},
+      {CoordinateSystem::kPxPyPzM, "px,py,pz,mass"},
+      {CoordinateSystem::kPxPyEtaE, "px,py,eta,energy"},
+      {CoordinateSystem::kPxPyEtaM, "px,py,eta,mass"},
+      {CoordinateSystem::kPtPhiPzE, "pt,phi,pz,energy"},
+      {CoordinateSystem::kPtPhiPzM, "pt,phi,pz,mass"},
+      {CoordinateSystem::kPtEtaPhiE, "pt,eta,phi,energy"},
+      {CoordinateSystem::kPtEtaPhiM, "pt,eta,phi,mass"},
+  }};
+  const std::vector<std::string> names = parkin::cpu::coordinate_system_names();
+  REQUIRE(names.size() == systems.size());
+  CHECK(parkin::cpu::kCoordinateSystemCount == systems.size());
+  for (const auto& [system, name] : systems) {
+    CAPTURE(name);
+    CHECK(names[static_cast<std::size_t>(system)] == name);
+    CHECK(parkin::cpu::find_coordinate_system(name) == std::optional(system));
+  }
+  // A name lists the components in the system's own order, not chart by
+  // chart. So the chart-by-chart name "pt,phi,eta,mass" is not found.
+  CHECK(parkin::cpu::find_coordinate_system("pt,phi,eta,mass") == std::nullopt);
+  CHECK(parkin::cpu::find_coordinate_system("") == std::nullopt);
+}
+
+TEST_CASE("Particles in one system are read as they are, in two they are converted first",
+          "[map_kernels]") {
+  using parkin::cpu::CoordinateSystem;
+  using parkin::cpu::FloatType;
+  const CoordinateSystem polar = CoordinateSystem::kPtEtaPhiM;
+  const CoordinateSystem cartesian = CoordinateSystem::kPxPyPzE;
+
+  const std::array<CoordinateSystem, 2> shared{polar, polar};
+  const parkin::cpu::MapPlan direct = parkin::cpu::make_map_plan(
+      MapKernel::kPairMass, shared, FloatType::kFloat64, InstructionSet::kScalar);
+  CHECK(direct.kernel.block != nullptr);
+  CHECK(direct.kernel.input_count == 8);
+  CHECK(direct.kernel.output_count == 1);
+  CHECK(direct.stages.empty());
+  CHECK(direct.input_count() == 8);
+
+  // Each set of particles is converted into the five common coordinates. The
+  // kernel reads the converted sets.
+  const std::array<CoordinateSystem, 2> different{polar, cartesian};
+  const parkin::cpu::MapPlan converted = parkin::cpu::make_map_plan(
+      MapKernel::kPairMass, different, FloatType::kFloat64, InstructionSet::kScalar);
+  CHECK(converted.kernel.block != nullptr);
+  CHECK(converted.kernel.input_count == 10);
+  CHECK(converted.kernel.output_count == 1);
+  REQUIRE(converted.stages.size() == 2);
+  for (const parkin::cpu::MapLoop& stage : converted.stages) {
+    CHECK(stage.block != nullptr);
+    CHECK(stage.input_count == 4);
+    CHECK(stage.output_count == 5);
+  }
+  CHECK(converted.input_count() == 8);
+  CHECK(converted.output_count() == 1);
+}
+
+TEST_CASE("A plan is refused for coordinate systems the kernel cannot take", "[map_kernels]") {
+  using parkin::cpu::CoordinateSystem;
+  const std::array<CoordinateSystem, 2> systems = parkin::tests::pair_systems();
+  const auto plan = [](std::span<const CoordinateSystem> coordinates) {
+    return parkin::cpu::make_map_plan(MapKernel::kPairMass, coordinates,
+                                      parkin::cpu::FloatType::kFloat64, InstructionSet::kScalar);
+  };
+
+  // One system is given for a kernel of two sets of particles.
+  CHECK_THROWS_AS(plan(std::span(systems).first(1)), std::invalid_argument);
+  // The second system does not exist.
+  const std::array<CoordinateSystem, 2> unknown{
+      systems[0], static_cast<CoordinateSystem>(parkin::cpu::kCoordinateSystemCount)};
+  CHECK_THROWS_AS(plan(unknown), std::invalid_argument);
 }
 
 TEMPLATE_TEST_CASE("The scalar loop computes what the kernel computes", "[map_kernels]", float,
