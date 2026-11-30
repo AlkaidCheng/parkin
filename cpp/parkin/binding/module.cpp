@@ -94,16 +94,23 @@ class BufferView {
  * Nothing is converted: an argument that the core cannot read as it is gets
  * refused. The interpreter lock is released while the kernel runs.
  */
-void run_map(const std::string& kernel_name, nb::sequence inputs, nb::handle out,
-             std::size_t thread_count, std::size_t block_size,
+void run_map(const std::string& kernel_name, const std::vector<std::string>& coordinate_names,
+             nb::sequence inputs, nb::handle out, std::size_t thread_count, std::size_t block_size,
              const std::optional<std::string>& instruction_set_name) {
   const std::optional<parkin::cpu::MapKernel> kernel = parkin::cpu::find_map_kernel(kernel_name);
   if (!kernel) {
     throw std::invalid_argument("unknown map kernel '" + kernel_name + "'");
   }
-  // Every set of particles is read in (pt, eta, phi, mass).
-  const std::vector<parkin::cpu::CoordinateSystem> coordinates(
-      parkin::cpu::map_kernel_particle_count(*kernel), parkin::cpu::CoordinateSystem::kPtEtaPhiM);
+  std::vector<parkin::cpu::CoordinateSystem> coordinates;
+  coordinates.reserve(coordinate_names.size());
+  for (const std::string& name : coordinate_names) {
+    const std::optional<parkin::cpu::CoordinateSystem> system =
+        parkin::cpu::find_coordinate_system(name);
+    if (!system) {
+      throw std::invalid_argument("unknown coordinate system '" + name + "'");
+    }
+    coordinates.push_back(*system);
+  }
   parkin::cpu::MapOptions options;
   options.thread_count = thread_count;
   options.block_size = block_size;
@@ -186,8 +193,14 @@ NB_MODULE(_core, core) {
            "Return the SIMD instruction sets the running CPU supports.");
   core.def("supported_instruction_sets", &supported_instruction_sets,
            "Return the instruction sets kernels can run with, narrowest first.");
-  core.def("run_map", &run_map, nb::arg("kernel"), nb::arg("inputs"), nb::arg("out"),
-           nb::arg("thread_count"), nb::arg("block_size"), nb::arg("instruction_set").none(),
+  core.def("coordinate_systems", &parkin::cpu::coordinate_system_names,
+           "Return the name of each coordinate system that the kernels accept. A name lists "
+           "the components of the system in the order of its columns. Commas separate the "
+           "components.");
+  core.def("run_map", &run_map, nb::arg("kernel"), nb::arg("coordinates"), nb::arg("inputs"),
+           nb::arg("out"), nb::arg("thread_count"), nb::arg("block_size"),
+           nb::arg("instruction_set").none(),
            "Apply a map kernel to one-dimensional float columns and write the result to out. "
-           "Every set of particles is given in (pt, eta, phi, mass).");
+           "The coordinates give the coordinate system of each argument of the kernel. The "
+           "inputs hold the columns of each argument in turn.");
 }

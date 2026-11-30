@@ -8,11 +8,15 @@ from numpy.typing import NDArray
 def compiler() -> str:
     """Return the id and version of the compiler that built the core."""
 
+def coordinate_systems() -> list[str]:
+    """Return the name of each coordinate system that the kernels accept."""
+
 def detected_cpu_features() -> list[str]:
     """Return the SIMD instruction sets the running CPU supports."""
 
 def run_map(
     kernel: str,
+    coordinates: Sequence[str],
     inputs: Sequence[NDArray[Any]],
     out: NDArray[Any],
     thread_count: int,

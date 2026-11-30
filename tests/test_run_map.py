@@ -22,6 +22,12 @@ INSTRUCTION_SETS = tuple(_core.supported_instruction_sets())
 KERNEL = "pair_mass"
 COMPONENT_NAMES = ("pt", "eta", "phi", "mass")
 
+# The name of the coordinate system of those components in the core.
+COORDINATES = ",".join(COMPONENT_NAMES)
+# The name of the coordinate system of Cartesian momenta with the energy. A
+# test of a pair in two systems gives the second particle in this system.
+CARTESIAN_COORDINATES = "px,py,pz,energy"
+
 # Elements a thread takes at a time where a test does not vary it: sixteen
 # chunks of the map loop.
 BLOCK_SIZE = 4_096
@@ -34,12 +40,20 @@ def run_into(
     columns: Columns,
     *,
     kernel: str = KERNEL,
+    coordinates: tuple[str, ...] = (COORDINATES, COORDINATES),
     thread_count: int = 1,
     block_size: int = BLOCK_SIZE,
     instruction_set: str | None = None,
 ) -> None:
-    """Call run_map; the one place that knows its signature."""
-    _core.run_map(kernel, columns, out, thread_count, block_size, instruction_set)
+    """Call run_map and write its results into out.
+
+    This function is the one place that knows the signature of run_map. The
+    columns hold the four components of each particle in turn. The components
+    of a particle come in the order of its coordinate system.
+    """
+    _core.run_map(
+        kernel, coordinates, columns, out, thread_count, block_size, instruction_set
+    )
 
 
 def pair_masses(columns: Columns, **settings: Any) -> npt.NDArray[Any]:
@@ -107,6 +121,25 @@ def test_columns_reach_the_kernel_in_their_order(
     masses = pair_masses(pairs, instruction_set=instruction_set)
     assert masses.dtype == dtype
     np.testing.assert_allclose(masses, [90.0, 7.0], rtol=4 * np.finfo(dtype).eps)
+
+
+@pytest.mark.parametrize("dtype", FLOAT_DTYPES)
+def test_each_set_of_particles_is_read_in_its_own_system(dtype: Any) -> None:
+    # The pairs of test_columns_reach_the_kernel_in_their_order. The second
+    # particle of each pair is given by its Cartesian momentum and its energy.
+    first = (np.array([45.0, 0.0]), np.zeros(2), np.zeros(2), np.array([0.0, 3.0]))
+    second = (np.array([-45.0, 0.0]), np.zeros(2), np.zeros(2), np.array([45.0, 4.0]))
+    pairs = tuple(column.astype(dtype) for column in first + second)
+    masses = pair_masses(pairs, coordinates=(COORDINATES, CARTESIAN_COORDINATES))
+    np.testing.assert_allclose(masses, [90.0, 7.0], rtol=4 * np.finfo(dtype).eps)
+
+
+def test_coordinate_systems_are_named_by_their_components() -> None:
+    systems = _core.coordinate_systems()
+    assert len(set(systems)) == len(systems) == 8
+    assert COORDINATES in systems
+    assert CARTESIAN_COORDINATES in systems
+    assert all(len(system.split(",")) == 4 for system in systems)
 
 
 @pytest.mark.parametrize("dtype", FLOAT_DTYPES)
@@ -281,6 +314,10 @@ def test_settings_that_cannot_be_used(columns: Columns) -> None:
     out = np.empty(columns[0].shape[0])
     with pytest.raises(ValueError, match="unknown map kernel 'no_such_kernel'"):
         run_into(out, columns, kernel="no_such_kernel")
+    with pytest.raises(ValueError, match="unknown coordinate system 'pt,phi,eta,mass'"):
+        run_into(out, columns, coordinates=(COORDINATES, "pt,phi,eta,mass"))
+    with pytest.raises(ValueError, match="the kernel takes 2 sets of particles"):
+        run_into(out, columns, coordinates=(COORDINATES,))
     with pytest.raises(ValueError, match="unsupported instruction set 'avx1024'"):
         run_into(out, columns, instruction_set="avx1024")
     with pytest.raises(ValueError, match="thread_count must be at least 1"):

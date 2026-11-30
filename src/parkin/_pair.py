@@ -10,6 +10,10 @@ from parkin.typing import FloatArray, ParticlesLike
 # Name of the compiled kernel, as cpp/parkin/cpu/map_kernels.cpp registers it.
 PAIR_MASS_KERNEL = "pair_mass"
 
+# The name of the coordinate system (pt, eta, phi, mass) in the compiled core.
+# The name lists the components in the order that the core reads them.
+PT_ETA_PHI_MASS_COORDINATES = "pt,eta,phi,mass"
+
 
 def invariant_mass(*particles: ParticlesLike) -> FloatArray:
     """Compute the invariant mass of systems of particles.
@@ -80,6 +84,7 @@ def invariant_mass(*particles: ParticlesLike) -> FloatArray:
     active = get_execution()
     _core.run_map(
         PAIR_MASS_KERNEL,
+        (PT_ETA_PHI_MASS_COORDINATES, PT_ETA_PHI_MASS_COORDINATES),
         (
             first.pt,
             first.eta,
