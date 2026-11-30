@@ -24,13 +24,15 @@ struct MapOptions {
 };
 
 /**
- * @brief Apply the loop of a plan to every element of its input columns.
+ * @brief Apply the loops of a plan to every element of its input columns.
  *
- * The array is divided into blocks, which the threads take one after another
- * until none is left. The result does not depend on the number of threads or
- * on the block size.
+ * The array is divided into blocks. The threads take the blocks one after
+ * another until none is left. If the plan has stages, they run one chunk at
+ * a time. They write into memory on the stack of the thread. Nothing is
+ * allocated. The result does not depend on the number of threads or on the
+ * block size.
  *
- * @param plan The loop with its numbers of columns, and the element type.
+ * @param plan The plan to run.
  * @param inputs The plan's input_count() columns, each of @p element_count
  *               elements of its element type.
  * @param outputs The plan's output_count() columns: each @p element_count
@@ -38,9 +40,15 @@ struct MapOptions {
  *                overlap neither an input nor another output.
  * @param element_count Number of elements in each column.
  * @param options Threads and block size.
- * @throws std::invalid_argument If the plan has no loop, if the numbers of
- *         inputs or outputs are not the plan's, or if the thread count or the
- *         block size is zero.
+ * @throws std::invalid_argument If the plan cannot run. This is the case
+ *         when any of the following holds:
+ *         - the plan or one of its stages has no loop;
+ *         - the stages do not write exactly the columns that the kernel reads;
+ *         - a stage reads more than kMaxStagedColumnCount columns;
+ *         - the stages together write more than kMaxStagedColumnCount columns;
+ *         - the kernel after stages writes more than kMaxStagedColumnCount columns;
+ *         - the number of inputs or outputs is not the plan's;
+ *         - the thread count or the block size is zero.
  * @note The memory behind @p inputs and @p outputs must stay valid and
  *       unmodified by others for the duration of the call; nothing is kept
  *       after it returns.

@@ -25,10 +25,10 @@
 /**
  * @brief Marks a function into which every call it makes is inlined.
  *
- * A kernel is composed of small function templates, and GCC leaves some of
- * them as calls inside the loop, where each costs a transfer of its vector
- * arguments through memory. MSVC has no such attribute and decides by
- * itself.
+ * A kernel is made of small function templates. GCC leaves some of them as
+ * calls inside the loop. Each such call passes its vector arguments through
+ * memory. MSVC decides by itself which calls to inline. Its own
+ * [[msvc::flatten]] is not used.
  */
 #if defined(__GNUC__) || defined(__clang__)
 #define PARKIN_FLATTEN [[gnu::flatten]]
@@ -41,11 +41,13 @@ namespace parkin::cpu {
 /**
  * @brief Number of elements a map loop handles at a time.
  *
- * A column that cannot be loaded in place is copied, a chunk at a time, into
- * scratch memory on the stack. Eight double columns of this size take 16 KiB,
- * a small part of the 512 KiB stack that macOS, the system with the smallest
- * default, gives a secondary thread (Table 2-1 of
+ * A column that cannot be loaded in place is copied into scratch memory on
+ * the stack, one chunk at a time. A chunk of one double column takes 2 KiB.
+ * A kernel that reads ten columns and writes one needs 22 KiB of scratch.
+ * macOS gives a secondary thread a stack of 512 KiB (Table 2-1 of
  * https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/Multithreading/CreatingThreads/CreatingThreads.html).
+ * That is the smallest default of any system, and 22 KiB is a small part of
+ * it.
  *
  * Chunks start at multiples of this size counted from the first element of
  * the whole array, and the size is a multiple of every vector width. The
@@ -140,8 +142,11 @@ PARKIN_FLATTEN void map_block(const ColumnView* inputs, std::byte* const* output
   constexpr std::size_t kLaneCount = Lanes::kLaneCount;
   static_assert(kMapChunkSize % kLaneCount == 0, "a chunk must hold a whole number of vectors");
 
-  std::array<std::array<T, kMapChunkSize>, kInputCount> input_scratch{};
-  std::array<std::array<T, kMapChunkSize>, kOutputCount> output_scratch{};
+  // The scratch is not initialised. Every element is written before it is
+  // read. A stage enters this loop once per chunk, and clearing the scratch on
+  // every entry would cost too much time.
+  std::array<std::array<T, kMapChunkSize>, kInputCount> input_scratch;
+  std::array<std::array<T, kMapChunkSize>, kOutputCount> output_scratch;
   std::array<const T*, kInputCount> sources{};
   std::array<T*, kOutputCount> targets{};
 
