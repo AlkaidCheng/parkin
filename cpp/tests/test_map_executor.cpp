@@ -1,6 +1,6 @@
 /**
  * @file test_map_executor.cpp
- * @brief Tests of running the loop of a plan over whole columns, on several threads.
+ * @brief Tests of running the loops of a plan over whole columns, on several threads.
  */
 #include <array>
 #include <cstddef>
@@ -120,6 +120,131 @@ TEMPLATE_TEST_CASE("The executor runs the plan of any kernel, with each of its o
     check_sums_and_differences<Scalar>(MapOptions{thread_count, block_size});
     check_sums_and_differences<Batch>(MapOptions{thread_count, block_size});
   }
+}
+
+// --- Plans with stages ------------------------------------------------------
+
+/** @brief A kernel with one input and two outputs: x and x + x. */
+struct ValueAndDouble {
+  static constexpr std::size_t kInputCount = 1;
+  static constexpr std::size_t kOutputCount = 2;
+
+  template <class V>
+  [[nodiscard]] std::array<V, kOutputCount> operator()(
+      const std::array<V, kInputCount>& values) const noexcept {
+    return {values[0], values[0] + values[0]};
+  }
+};
+
+/** @brief A kernel with four inputs and two outputs: x0 + x2 and x1 + x3. */
+struct PairwiseSums {
+  static constexpr std::size_t kInputCount = 4;
+  static constexpr std::size_t kOutputCount = 2;
+
+  template <class V>
+  [[nodiscard]] std::array<V, kOutputCount> operator()(
+      const std::array<V, kInputCount>& values) const noexcept {
+    return {values[0] + values[2], values[1] + values[3]};
+  }
+};
+
+/**
+ * @brief A plan with two stages and a kernel.
+ *
+ * ValueAndDouble reads the first input column. SumAndDifference reads the
+ * next two. PairwiseSums reads the four columns that the two stages write.
+ *
+ * The first stage reads one column but writes two. So the second stage
+ * starts at the second input column, but at the third scratch column.
+ */
+template <class Lanes>
+[[nodiscard]] parkin::cpu::MapPlan staged_plan() {
+  parkin::cpu::MapPlan plan = parkin::cpu::map_plan_of<PairwiseSums, Lanes>();
+  plan.stages = {parkin::cpu::map_loop_of<ValueAndDouble, Lanes>(),
+                 parkin::cpu::map_loop_of<SumAndDifference, Lanes>()};
+  return plan;
+}
+
+/**
+ * @brief Run staged_plan() with the executor and check both of its outputs.
+ *
+ * The plan computes x + (a + b) and (x + x) + (a - b). The second column is
+ * read with a stride of two elements.
+ */
+template <class Lanes>
+void check_staged_plan(std::size_t count, const MapOptions& options) {
+  using T = typename Lanes::Scalar;
+  const std::vector<T> x = parkin::tests::uniform_values<T>(1, count, -100, 100);
+  const std::vector<T> a = parkin::tests::uniform_values<T>(2, 2 * count, -100, 100);
+  const std::vector<T> b = parkin::tests::uniform_values<T>(3, count, -100, 100);
+  const ColumnView every_other_a{reinterpret_cast<const std::byte*>(a.data()),
+                                 static_cast<std::ptrdiff_t>(2 * sizeof(T))};
+  const std::array<ColumnView, 3> inputs{column_of(x), every_other_a, column_of(b)};
+  std::vector<T> first(count, T(-1));
+  std::vector<T> second(count, T(-1));
+  const std::array<std::byte*, 2> outputs{reinterpret_cast<std::byte*>(first.data()),
+                                          reinterpret_cast<std::byte*>(second.data())};
+
+  parkin::cpu::run_map(staged_plan<Lanes>(), inputs, outputs, count, options);
+
+  for (std::size_t index = 0; index < count; ++index) {
+    REQUIRE(first[index] == x[index] + (a[2 * index] + b[index]));
+    REQUIRE(second[index] == (x[index] + x[index]) + (a[2 * index] - b[index]));
+  }
+}
+
+TEMPLATE_TEST_CASE("The executor runs the stages of a plan, then its kernel", "[map_executor]",
+                   float, double) {
+  using Scalar = parkin::cpu::ScalarLanes<TestType>;
+  using Batch = parkin::cpu::SimdLanes<TestType, xsimd::default_arch>;
+  // A block of one element is rounded up to one chunk. A block larger than the
+  // array is the whole array.
+  for (const auto& [thread_count, block_size] :
+       {std::pair<std::size_t, std::size_t>{1, 4096}, {1, 1}, {3, 1000}, {8, 256}, {33, 100000}}) {
+    for (const std::size_t count : {kPairCount, std::size_t{5}, std::size_t{0}}) {
+      CAPTURE(thread_count, block_size, count);
+      check_staged_plan<Scalar>(count, MapOptions{thread_count, block_size});
+      check_staged_plan<Batch>(count, MapOptions{thread_count, block_size});
+    }
+  }
+}
+
+TEST_CASE("The executor refuses stages that do not fit the plan", "[map_executor]") {
+  using Scalar = parkin::cpu::ScalarLanes<double>;
+  constexpr std::size_t kColumnLimit = parkin::cpu::kMaxStagedColumnCount;
+  const std::vector<double> values(8, 1.0);
+  const std::array<ColumnView, 3> inputs{column_of(values), column_of(values), column_of(values)};
+  std::vector<double> first(values.size());
+  std::vector<double> second(values.size());
+  const std::array<std::byte*, 2> outputs{reinterpret_cast<std::byte*>(first.data()),
+                                          reinterpret_cast<std::byte*>(second.data())};
+  const auto run = [&](const parkin::cpu::MapPlan& plan) {
+    parkin::cpu::run_map(plan, inputs, outputs, values.size(), MapOptions{1, 4096});
+  };
+  run(staged_plan<Scalar>());
+
+  // A stage without a loop.
+  parkin::cpu::MapPlan without_loop = staged_plan<Scalar>();
+  without_loop.stages[0].block = nullptr;
+  CHECK_THROWS_AS(run(without_loop), std::invalid_argument);
+
+  // Stages that write fewer columns than the kernel reads.
+  parkin::cpu::MapPlan short_of_kernel = staged_plan<Scalar>();
+  short_of_kernel.stages[1].output_count = 1;
+  CHECK_THROWS_AS(run(short_of_kernel), std::invalid_argument);
+
+  // A stage that reads too many columns.
+  parkin::cpu::MapPlan wide_input = staged_plan<Scalar>();
+  wide_input.stages[0].input_count = kColumnLimit + 1;
+  CHECK_THROWS_AS(run(wide_input), std::invalid_argument);
+  // Stages that write too many columns.
+  parkin::cpu::MapPlan wide_stages = staged_plan<Scalar>();
+  wide_stages.stages[0].output_count = kColumnLimit;
+  CHECK_THROWS_AS(run(wide_stages), std::invalid_argument);
+  // A kernel after stages that writes too many columns.
+  parkin::cpu::MapPlan wide_kernel = staged_plan<Scalar>();
+  wide_kernel.kernel.output_count = kColumnLimit + 1;
+  CHECK_THROWS_AS(run(wide_kernel), std::invalid_argument);
 }
 
 TEST_CASE("The executor refuses what it cannot run", "[map_executor]") {
