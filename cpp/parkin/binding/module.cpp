@@ -101,6 +101,9 @@ void run_map(const std::string& kernel_name, nb::sequence inputs, nb::handle out
   if (!kernel) {
     throw std::invalid_argument("unknown map kernel '" + kernel_name + "'");
   }
+  // Every set of particles is read in (pt, eta, phi, mass).
+  const std::vector<parkin::cpu::CoordinateSystem> coordinates(
+      parkin::cpu::map_kernel_particle_count(*kernel), parkin::cpu::CoordinateSystem::kPtEtaPhiM);
   parkin::cpu::MapOptions options;
   options.thread_count = thread_count;
   options.block_size = block_size;
@@ -129,7 +132,7 @@ void run_map(const std::string& kernel_name, nb::sequence inputs, nb::handle out
   const Py_ssize_t element_count = out_view.shape[0];
 
   const parkin::cpu::MapPlan plan =
-      parkin::cpu::make_map_plan(*kernel, *float_type, instruction_set);
+      parkin::cpu::make_map_plan(*kernel, coordinates, *float_type, instruction_set);
   const std::size_t input_count = nb::len(inputs);
   if (input_count != plan.input_count()) {
     throw std::invalid_argument("the kernel '" + kernel_name + "' reads " +
@@ -185,5 +188,6 @@ NB_MODULE(_core, core) {
            "Return the instruction sets kernels can run with, narrowest first.");
   core.def("run_map", &run_map, nb::arg("kernel"), nb::arg("inputs"), nb::arg("out"),
            nb::arg("thread_count"), nb::arg("block_size"), nb::arg("instruction_set").none(),
-           "Apply a map kernel to one-dimensional float columns and write the result to out.");
+           "Apply a map kernel to one-dimensional float columns and write the result to out. "
+           "Every set of particles is given in (pt, eta, phi, mass).");
 }

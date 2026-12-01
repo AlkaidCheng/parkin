@@ -8,7 +8,7 @@ from parkin.particles import Particles, as_particles
 from parkin.typing import FloatArray, ParticlesLike
 
 # Name of the compiled kernel, as cpp/parkin/cpu/map_kernels.cpp registers it.
-PAIR_MASS_PT_ETA_PHI_MASS_KERNEL = "pair_mass_ptetaphim"
+PAIR_MASS_KERNEL = "pair_mass"
 
 
 def invariant_mass(*particles: ParticlesLike) -> FloatArray:
@@ -79,7 +79,7 @@ def invariant_mass(*particles: ParticlesLike) -> FloatArray:
     masses: FloatArray = np.empty(len(first), dtype=first.dtype)
     active = get_execution()
     _core.run_map(
-        PAIR_MASS_PT_ETA_PHI_MASS_KERNEL,
+        PAIR_MASS_KERNEL,
         (
             first.pt,
             first.eta,

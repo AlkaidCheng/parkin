@@ -16,9 +16,10 @@ from parkin import _core
 FLOAT_DTYPES = (np.float32, np.float64)
 INSTRUCTION_SETS = tuple(_core.supported_instruction_sets())
 
-# The kernel the tests run: the mass of a pair of particles, which reads the
-# transverse momentum, pseudorapidity, azimuthal angle and mass of each.
-KERNEL = "pair_mass_ptetaphim"
+# The kernel that the tests run. It computes the mass of a pair of particles.
+# Each particle is given by its transverse momentum, pseudorapidity, azimuthal
+# angle and mass.
+KERNEL = "pair_mass"
 COMPONENT_NAMES = ("pt", "eta", "phi", "mass")
 
 # Elements a thread takes at a time where a test does not vary it: sixteen
